@@ -3,6 +3,7 @@ import tkinter.font as tkfont
 from tkinter import ttk, messagebox, filedialog
 
 from parser_nl import Biblioteca, texto_formula, es_literal, letras_de
+import encadenamiento as ce
 from tableau import (Tableau, ArbolDemasiadoGrande, disenar, formatear_asignacion,
                      PALABRA_INCONSISTENTE)
 
@@ -34,6 +35,8 @@ VERDE, VERDE_CLARO = "#2b8a3e", "#d8f3dc"
 ROJO, ROJO_CLARO = "#c92a2a", "#ffe3e3"
 AMARILLO_CLARO = "#fff3bf"
 EST_NUEVA, EST_EXISTE = "NUEVA, guardada", "YA EXISTÍA"
+OBJ_NINGUNO = "(ninguno)"
+VALOR_V, VALOR_F = "es verdadero (V)", "es falso (F)"
 VISTA_SEPARADAS = "Cada regla por separado"
 VISTA_BASE = "Base completa (todas las reglas a la vez)"
 
@@ -58,6 +61,8 @@ class App(tk.Tk):
         self._errores = []               # líneas inválidas del último análisis
         self.var_ejemplo = tk.StringVar()
         self.var_vista = tk.StringVar(value=VISTA_SEPARADAS)
+        self.var_objetivo = tk.StringVar(value=OBJ_NINGUNO)
+        self.var_valor = tk.StringVar(value=VALOR_V)
         self.arboles = []        # [("R1", formula, Tableau de ESA regla), ...]
         self.base_tab = None     # Tableau con todas las reglas a la vez
         self._crear_widgets()
@@ -150,6 +155,23 @@ class App(tk.Tk):
         self.txt_resultado = self._texto_solo_lectura("Resultado")
         self.txt_pasos = self._texto_solo_lectura("Pasos del tableau")
 
+        pest_cadena = ttk.Frame(self.libreta)
+        self.libreta.add(pest_cadena, text="Encadenamiento")
+        fila = ttk.Frame(pest_cadena, padding=(8, 8, 8, 2))
+        fila.pack(fill="x")
+        ttk.Label(fila, text="Objetivo:").pack(side="left")
+        self.combo_objetivo = ttk.Combobox(fila, textvariable=self.var_objetivo, state="readonly", width=34)
+        self.combo_objetivo.pack(side="left", padx=6)
+        ttk.Combobox(fila, textvariable=self.var_valor, state="readonly", width=16,
+                     values=[VALOR_V, VALOR_F]).pack(side="left")
+        fila = ttk.Frame(pest_cadena, padding=(8, 2, 8, 8))
+        fila.pack(fill="x")
+        ttk.Button(fila, text="Encadenamiento hacia adelante (datos)",
+                   command=self.encadenar_adelante).pack(side="left")
+        ttk.Button(fila, text="Encadenamiento hacia atrás (objetivo)",
+                   command=self.encadenar_atras).pack(side="left", padx=6)
+        self.txt_cadena = self._texto_solo_lectura("Encadenamiento", pest_cadena)
+
         self.lbl_estado = ttk.Label(self, padding=(10, 4), text="", wraplength=1300)
         self.lbl_estado.pack(fill="x")
 
@@ -166,9 +188,10 @@ class App(tk.Tk):
         barra.pack(side="right", fill="y")
         return tabla
 
-    def _texto_solo_lectura(self, titulo):
-        pestana = ttk.Frame(self.libreta)
-        self.libreta.add(pestana, text=titulo)
+    def _texto_solo_lectura(self, titulo, pestana=None):
+        if pestana is None:
+            pestana = ttk.Frame(self.libreta)
+            self.libreta.add(pestana, text=titulo)
         texto = tk.Text(pestana, wrap="word", font=("TkDefaultFont", 11), padx=10, pady=8, state="disabled")
         barra = ttk.Scrollbar(pestana, orient="vertical", command=texto.yview)
         texto.configure(yscrollcommand=barra.set)
@@ -178,6 +201,8 @@ class App(tk.Tk):
         texto.tag_configure("bien", foreground=VERDE, font=("TkDefaultFont", 12, "bold"))
         texto.tag_configure("mal", foreground=ROJO, font=("TkDefaultFont", 12, "bold"))
         texto.tag_configure("mono", font=self.fuente)
+        texto.tag_configure("si", font=self.fuente, foreground=VERDE)
+        texto.tag_configure("no", font=self.fuente, foreground=ROJO)
         texto.tag_configure("regla", font=("TkDefaultFont", 11, "bold"))
         return texto
 
@@ -196,6 +221,7 @@ class App(tk.Tk):
     def _recalcular(self, con_resumen=False):
         """Redibuja tablas, árbol y resultado a partir de la biblioteca."""
         self._mostrar_tablas()
+        self._actualizar_objetivos()
         self._vaciar_resultados()
         resumen = ""
         if con_resumen:
@@ -239,6 +265,45 @@ class App(tk.Tk):
         else:
             self._estado(f"✓ {resumen}En la base completa todas las ramas se cierran: "
                          f"la base es {PALABRA_INCONSISTENTE}.", ROJO)
+
+    # ---------------- Encadenamiento ----------------
+    def _actualizar_objetivos(self):
+        opciones = [OBJ_NINGUNO] + [f"{l}: {sig}" for l, sig in self.biblio.atomos]
+        self.combo_objetivo.configure(values=opciones)
+        if self.var_objetivo.get() not in opciones:
+            self.var_objetivo.set(OBJ_NINGUNO)
+
+    def _objetivo(self):
+        eleccion = self.var_objetivo.get()
+        if eleccion == OBJ_NINGUNO or ":" not in eleccion:
+            return None
+        return (eleccion.split(":")[0], self.var_valor.get() == VALOR_V)
+
+    def encadenar_adelante(self):
+        reglas = self.biblio.reglas_para_tableau()
+        if not reglas:
+            self._estado("La biblioteca está vacía: agrega hechos y reglas primero.", "#495057")
+            return
+        self._escribir(self.txt_cadena, ce.texto_adelante(reglas, self._objetivo()))
+        self.libreta.select(self.txt_cadena.master)
+        self._estado("Encadenamiento hacia adelante ejecutado.", "#495057")
+
+    def encadenar_atras(self):
+        reglas = self.biblio.reglas_para_tableau()
+        if not reglas:
+            self._estado("La biblioteca está vacía: agrega hechos y reglas primero.", "#495057")
+            return
+        objetivo = self._objetivo()
+        if objetivo is None:
+            self._escribir(self.txt_cadena, [(
+                "Para el encadenamiento hacia atrás elige primero un objetivo: la proposición que "
+                "quieres demostrar (y si debe ser verdadera o falsa).\n", "mal")])
+            self.libreta.select(self.txt_cadena.master)
+            self._estado("Elige un objetivo para el encadenamiento hacia atrás.", ROJO)
+            return
+        self._escribir(self.txt_cadena, ce.texto_atras(reglas, objetivo))
+        self.libreta.select(self.txt_cadena.master)
+        self._estado("Encadenamiento hacia atrás ejecutado.", "#495057")
 
     def _actualizar_vistas(self):
         opciones = [VISTA_SEPARADAS, VISTA_BASE] + [f"{et}: {texto_formula(f)}" for et, f, _ in self.arboles]
@@ -389,6 +454,7 @@ class App(tk.Tk):
 
     def _vaciar_resultados(self):
         self.arboles, self.base_tab = [], None
+        self._escribir(self.txt_cadena, [])
         self.canvas.delete("all")
         self._escribir(self.txt_resultado, [])
         self._escribir(self.txt_pasos, [])

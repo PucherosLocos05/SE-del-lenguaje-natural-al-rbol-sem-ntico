@@ -12,6 +12,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from parser_nl import Biblioteca, analizar_base, texto_formula, letras_de
+import encadenamiento as ce
 from tableau import Tableau, ArbolDemasiadoGrande, literal, formatear_asignacion
 
 resultados = []
@@ -218,6 +219,95 @@ try:
         chequear(f"tabla de verdad de {op}", all(OPERACIONES[op](*k) == v for k, v in tabla.items()))
 except ImportError:
     print("  (se omite: no está sistema_logica.py en la carpeta)")
+
+seccion("8. ENCADENAMIENTO HACIA ADELANTE Y HACIA ATRÁS")
+# Base del pizarrón: P (dato), P→Q, Q∨R, (R∨P)→S    (p=estudio q=apruebo r=descanso s=me divierto)
+b = Biblioteca()
+b.agregar("Estudio\nSi estudio entonces apruebo\nApruebo o descanso\nSi descanso o estudio entonces me divierto")
+base_pz = ce.clasificar(b.reglas_para_tableau())
+res = ce.encadenar_adelante(base_pz)
+chequear("adelante (pizarrón): con P = V se deducen Q = V y S = V",
+         res.valores == {"p": True, "q": True, "s": True}, f"{res.valores}")
+chequear("«Q ∨ R» se marca como no utilizable (no dice cuál es verdadera) y R no se deduce",
+         [x[0] for x in base_pz.no_usables] == ["R3"] and "r" not in res.valores)
+chequear("adelante con objetivo S: se alcanza", ce.encadenar_adelante(base_pz, ("s", True)).alcanzado is True)
+chequear("adelante con objetivo R: no se alcanza", ce.encadenar_adelante(base_pz, ("r", True)).alcanzado is False)
+chequear("atrás: S se demuestra (usa R4 y el hecho P; descarta R)", ce.encadenar_atras(base_pz, ("s", True)).ok)
+chequear("atrás: Q se demuestra", ce.encadenar_atras(base_pz, ("q", True)).ok)
+chequear("atrás: R no se puede demostrar", not ce.encadenar_atras(base_pz, ("r", True)).ok)
+chequear("atrás: ¬P no se puede demostrar (P es un hecho verdadero)", not ce.encadenar_atras(base_pz, ("p", False)).ok)
+
+b = Biblioteca()
+b.agregar("Si hay luz entonces la lámpara funciona\nHay luz\nLa lámpara no funciona")
+res = ce.encadenar_adelante(ce.clasificar(b.reglas_para_tableau()))
+chequear("adelante detecta la contradicción de la lámpara (concluye q pero se sabía ¬q)", res.conflicto is not None)
+
+b = Biblioteca()
+b.agregar("Llueve\nNo llueve")
+chequear("dos hechos que se contradicen se detectan", bool(ce.clasificar(b.reglas_para_tableau()).conflictos))
+
+b = Biblioteca()
+b.agregar("Si llueve entonces no salgo\nLlueve\nSi no salgo entonces me quedo en casa")
+base_n = ce.clasificar(b.reglas_para_tableau())
+res = ce.encadenar_adelante(base_n)
+chequear("conclusiones negativas: llueve ⇒ ¬salgo ⇒ me quedo en casa",
+         res.valores == {"p": True, "q": False, "r": True}, f"{res.valores}")
+chequear("atrás con meta negativa: ¬salgo se demuestra", ce.encadenar_atras(base_n, ("q", False)).ok)
+
+b = Biblioteca()
+b.agregar("Si a entonces b\nSi b entonces a")
+chequear("ciclos (a→b, b→a) no hacen que atrás se cuelgue",
+         not ce.encadenar_atras(ce.clasificar(b.reglas_para_tableau()), ("p", True)).ok)
+
+# Comprobación fuerte: contra todas las combinaciones V/F, con bases aleatorias
+random.seed(11)
+L5 = list("pqrst")
+
+
+def _lit():
+    v = ("var", random.choice(L5))
+    return v if random.random() < .65 else ("not", v)
+
+
+def _cond(d=2):
+    if d == 0 or random.random() < .5:
+        return _lit()
+    return (random.choice(["and", "or"]), _cond(d - 1), _cond(d - 1))
+
+
+def _regla():
+    r = random.random()
+    if r < .25:
+        return _lit() if random.random() < .8 else ("and", _lit(), _lit())
+    if r < .75:
+        return ("imp", _cond(), _lit() if random.random() < .8 else ("and", _lit(), _lit()))
+    if r < .85:
+        return ("iff", _cond(1), _cond(1))
+    if r < .93:
+        return ("or", _lit(), _lit())
+    return ("imp", _cond(), ("or", _lit(), _lit()))
+
+
+probadas = f_correccion = f_acuerdo = 0
+for _ in range(3000):
+    reglas = [(f"R{i + 1}", _regla()) for i in range(random.randint(1, 6))]
+    base = ce.clasificar(reglas)
+    res = ce.encadenar_adelante(base)
+    if base.conflictos or res.conflicto:
+        continue
+    probadas += 1
+    modelos = [dict(zip(L5, v)) for v in itertools.product([True, False], repeat=5)
+               if all(evaluar(f, dict(zip(L5, v))) for _, f in reglas)]
+    if modelos:
+        f_correccion += sum(1 for l, v in res.valores.items() if not all(m[l] == v for m in modelos))
+    for l in L5:
+        for v in (True, False):
+            if ce.encadenar_atras(base, (l, v)).ok != (res.valores.get(l) == v):
+                f_acuerdo += 1
+chequear(f"{probadas} bases aleatorias: todo lo que el encadenamiento deduce es verdad en TODAS las soluciones (no inventa nada)",
+         f_correccion == 0, f"{f_correccion} fallas")
+chequear(f"{probadas} bases aleatorias: encadenamiento hacia adelante y hacia atrás llegan siempre a las mismas conclusiones",
+         f_acuerdo == 0, f"{f_acuerdo} discrepancias")
 
 try:
     os.remove(RUTA_TEMPORAL)
