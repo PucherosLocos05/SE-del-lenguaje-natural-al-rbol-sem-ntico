@@ -1,9 +1,12 @@
+import queue
+import threading
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk, messagebox, filedialog
 
 from parser_nl import Biblioteca, texto_formula, es_literal, letras_de, interpretar_meta
 import encadenamiento as ce
+import voz
 from tableau import (Tableau, ArbolDemasiadoGrande, disenar, formatear_asignacion,
                      PALABRA_INCONSISTENTE)
 
@@ -60,11 +63,17 @@ class App(tk.Tk):
         self.var_ejemplo = tk.StringVar()
         self.var_vista = tk.StringVar(value=VISTA_SEPARADAS)
         self.var_meta = tk.StringVar()
+        self.var_hablar = tk.BooleanVar(value=True)
+        self._cola = queue.Queue()          # resultados del dictado (llegan desde otro hilo)
+        self._escuchando = False
+        self._aviso_voz_mostrado = False
         self.arboles = []        # [("R1", formula, Tableau de ESA regla), ...]
         self.base_tab = None     # Tableau con todas las reglas a la vez
         self._crear_widgets()
         self._estado("Escribe reglas y hechos (uno por línea) y presiona Analizar. "
                      "Lo válido se guarda en la biblioteca.", "#495057")
+        self.protocol("WM_DELETE_WINDOW", self._cerrar)
+        self.after(100, self._revisar_cola)
 
     # ---------------- Construcción de la ventana ----------------
     def _crear_widgets(self):
@@ -102,16 +111,31 @@ class App(tk.Tk):
         ttk.Button(fila, text="Guardar biblioteca…", command=self._guardar_archivo).pack(side="left")
         ttk.Button(fila, text="Cargar biblioteca…", command=self._cargar_archivo).pack(side="left", padx=6)
 
+        marco = ttk.LabelFrame(izq, text="Voz (micrófono y altavoz)", padding=6)
+        marco.pack(fill="x", pady=(8, 0))
+        fila = ttk.Frame(marco)
+        fila.pack(fill="x")
+        self.btn_dictar = ttk.Button(fila, text="Dictar regla o hecho", command=lambda: self._dictar("regla"))
+        self.btn_dictar.pack(side="left")
+        self.btn_preguntar = ttk.Button(fila, text="Preguntar (meta)", command=lambda: self._dictar("pregunta"))
+        self.btn_preguntar.pack(side="left", padx=6)
+        ttk.Button(fila, text="Detener voz", command=voz.detener).pack(side="left")
+        fila = ttk.Frame(marco)
+        fila.pack(fill="x", pady=(6, 0))
+        ttk.Checkbutton(fila, text="Responder en voz", variable=self.var_hablar).pack(side="left")
+        ttk.Button(fila, text="Probar voz", command=lambda: self.hablar(
+            "Hola, soy el sistema experto. Ya puedo hablar.", forzar=True)).pack(side="left", padx=10)
+
         marco = ttk.LabelFrame(izq, text="Tabla de átomos (variables guardadas)", padding=6)
         marco.pack(fill="both", expand=True, pady=(8, 0))
         self.tv_atomos = self._tabla(marco, ("letra", "significado", "estado"),
-                                     ("Letra", "Significado", "Estado"), (50, 230, 110), 6)
+                                     ("Letra", "Significado", "Estado"), (50, 230, 110), 5)
 
         marco = ttk.LabelFrame(izq, text="Reglas guardadas y sus fórmulas", padding=6)
         marco.pack(fill="both", expand=True, pady=(8, 0))
         self.tv_reglas = self._tabla(marco, ("regla", "tipo", "formula", "estado", "texto"),
                                      ("Regla", "Tipo", "Fórmula", "Estado", "Texto original"),
-                                     (45, 50, 105, 105, 220), 7)
+                                     (45, 50, 105, 105, 220), 6)
         for tabla in (self.tv_atomos, self.tv_reglas):
             tabla.tag_configure("nueva", background=VERDE_CLARO)
             tabla.tag_configure("existe", background=AMARILLO_CLARO)
@@ -215,13 +239,20 @@ class App(tk.Tk):
     def analizar(self):
         """Guarda en la biblioteca lo válido del cuadro de texto y recalcula el árbol."""
         self.txt.tag_remove("error", "1.0", "end")
-        res = self.biblio.agregar(self.txt.get("1.0", "end"))
+        res = self._agregar_y_mostrar(self.txt.get("1.0", "end"), marcar_en_cuadro=True)
+        if self.biblio.reglas or res.errores:
+            self.hablar(voz.decir_analisis(len(self.biblio.reglas), self.base_tab, res.errores))
+
+    def _agregar_y_mostrar(self, texto, marcar_en_cuadro):
+        res = self.biblio.agregar(texto)
         self._atomos_tocados = res.atomos
         self._reglas_tocadas = res.reglas
         self._errores = res.errores
-        for l in res.errores:
-            self.txt.tag_add("error", f"{l.numero}.0", f"{l.numero}.end")
+        if marcar_en_cuadro:
+            for l in res.errores:
+                self.txt.tag_add("error", f"{l.numero}.0", f"{l.numero}.end")
         self._recalcular(con_resumen=True)
+        return res
 
     def _recalcular(self, con_resumen=False):
         """Redibuja tablas, árbol y resultado a partir de la biblioteca."""
@@ -296,6 +327,7 @@ class App(tk.Tk):
                 return
         self._mostrar_cadena(ce.texto_adelante(reglas, meta, self.biblio.atomos),
                              "Encadenamiento hacia adelante ejecutado.")
+        self.hablar(voz.decir_adelante(reglas, meta, self.biblio.atomos))
 
     def encadenar_atras(self):
         reglas = self.biblio.reglas_para_tableau()
@@ -305,9 +337,82 @@ class App(tk.Tk):
         meta, error = interpretar_meta(self.var_meta.get(), self.biblio.tabla)
         if error:
             self._mostrar_cadena([(error + "\n", "mal")], "Escribe una meta válida.", ROJO)
+            self.hablar(error)
             return
         self._mostrar_cadena(ce.texto_atras(reglas, meta, self.biblio.atomos, self.var_meta.get().strip()),
                              "Encadenamiento hacia atrás ejecutado.")
+        self.hablar(voz.decir_atras(reglas, meta, self.biblio.atomos, self.var_meta.get()))
+
+    # ---------------- Voz ----------------
+    def hablar(self, texto, forzar=False):
+        """Dice el texto en voz alta si «Responder en voz» está activado."""
+        if not (forzar or self.var_hablar.get()):
+            return
+        ok, mensaje = voz.hablar(texto)
+        if not ok and not self._aviso_voz_mostrado:
+            self._aviso_voz_mostrado = True
+            self._estado(mensaje, ROJO)
+            messagebox.showinfo("Voz", mensaje)
+
+    def _dictar(self, modo):
+        """Escucha por el micrófono (en otro hilo, para no congelar la ventana)."""
+        if self._escuchando:
+            return
+        ok, mensaje = voz.estado_reconocimiento()
+        if not ok:
+            messagebox.showinfo("Dictado por voz", mensaje)
+            return
+        voz.detener()
+        self._escuchando = True
+        self.btn_dictar.configure(state="disabled")
+        self.btn_preguntar.configure(state="disabled")
+        self._estado("Escuchando… habla ahora: di la frase completa y espera un segundo.", ROJO)
+
+        def trabajo():
+            try:
+                self._cola.put((modo, voz.escuchar(), None))
+            except voz.ErrorVoz as e:
+                self._cola.put((modo, None, str(e)))
+            except Exception as e:                      # cualquier otro fallo del micrófono
+                self._cola.put((modo, None, f"Error inesperado con la voz: {e}"))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _revisar_cola(self):
+        try:
+            while True:
+                self._fin_dictado(*self._cola.get_nowait())
+        except queue.Empty:
+            pass
+        self.after(100, self._revisar_cola)
+
+    def _fin_dictado(self, modo, texto, error):
+        self._escuchando = False
+        self.btn_dictar.configure(state="normal")
+        self.btn_preguntar.configure(state="normal")
+        if error:
+            self._estado(f"✗ {error}", ROJO)
+            self.hablar(error)
+            return
+        if modo == "pregunta":
+            limpio = voz.limpiar_pregunta(texto)
+            self.var_meta.set(f"¿{limpio}?")
+            self.encadenar_atras()                      # muestra y dice la respuesta
+            return
+        texto = voz.limpiar_dictado(texto)
+        res = self._agregar_y_mostrar(texto, marcar_en_cuadro=False)
+        if res.errores:
+            motivo = res.errores[0].error
+            self._estado(f"✗ Escuché «{texto}», pero no es una frase válida: {motivo}", ROJO)
+            self.hablar(voz.decir_error(texto, motivo))
+            return
+        contenido = self.txt.get("1.0", "end").strip()
+        self.txt.insert("end", ("\n" if contenido else "") + texto)
+        self.hablar(voz.decir_regla_guardada(texto, res, self.base_tab))
+
+    def _cerrar(self):
+        voz.detener()
+        self.destroy()
 
     def _actualizar_vistas(self):
         opciones = [VISTA_SEPARADAS, VISTA_BASE] + [f"{et}: {texto_formula(f)}" for et, f, _ in self.arboles]

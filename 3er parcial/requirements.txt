@@ -1,0 +1,7 @@
+# Dependencias SOLO para la interfaz de voz (el resto del programa no necesita nada extra).
+# Instalar con:   pip install -r requirements.txt
+SpeechRecognition
+pyttsx3
+sounddevice
+# Alternativa a sounddevice si prefieres PyAudio (a veces no se instala en Windows):
+# pyaudio

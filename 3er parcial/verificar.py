@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from parser_nl import Biblioteca, analizar_base, texto_formula, letras_de, interpretar_meta
 import encadenamiento as ce
+import voz
 from tableau import Tableau, ArbolDemasiadoGrande, literal, formatear_asignacion
 
 resultados = []
@@ -339,6 +340,148 @@ chequear("atrás muestra las submetas (tengo turno, no estoy enfermo)",
          "Meta q — se concluye con R1" in salida and "Meta ¬r — es un hecho conocido" in salida)
 salida = _txt(ce.texto_atras(reglas_t, ("s", False), b.atomos, "¿no voy a trabajar?"))
 chequear("atrás responde «NO se puede demostrar» cuando no hay con qué probarla", "NO se puede demostrar" in salida)
+
+seccion("10. INTERFAZ DE VOZ (sin micrófono ni altavoz: con piezas simuladas)")
+import array
+import json
+import math
+import time
+import types
+
+chequear("«sí llueve entonces me mojo» (con tilde, como a veces lo escribe el reconocedor) se arregla",
+         voz.limpiar_dictado("Sí llueve entonces me mojo") == "si llueve entonces me mojo")
+chequear("«sí y sólo sí» dictado se arregla a «si y solo si»",
+         voz.limpiar_dictado("apruebo sí y sólo sí estudio") == "apruebo si y solo si estudio")
+chequear("la pregunta «¿Es verdad que voy a trabajar?» se reduce a «voy a trabajar»",
+         voz.limpiar_pregunta("¿Es verdad que voy a trabajar?") == "voy a trabajar")
+chequear("símbolos y etiquetas se pueden leer en voz alta (R1 → R2 = «regla 1 entonces regla 2»)",
+         voz.limpiar_para_voz("R1 → R2 ✓") == "regla 1 entonces regla 2")
+
+
+def _trozo(amp):
+    return array.array("h", [int(amp * math.sin(i / 3)) for i in range(1600)]).tobytes()
+
+
+_sil, _hab = _trozo(20), _trozo(6000)
+recorte = voz.recortar_voz(iter([_sil] * 6 + [_hab] * 8 + [_sil] * 15), 0.1)
+chequear("la grabación se corta al terminar de hablar (no graba los silencios largos)",
+         recorte is not None and 1.5 < len(recorte) / 32000 < 2.5)
+chequear("si nadie habla, no se manda nada a reconocer", voz.recortar_voz(iter([_sil] * 120), 0.1, espera_inicio=3.0) is None)
+
+# errores del reconocedor -> mensajes claros
+_sr = types.ModuleType("speech_recognition")
+
+
+class _Espera(Exception): pass
+class _NoEntendi(Exception): pass
+class _Red(Exception): pass
+
+
+_estado_sr = {"fallo": None}
+
+
+class _Fuente:
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+
+class _Reconocedor:
+    def adjust_for_ambient_noise(self, f, duration=0): pass
+    def listen(self, f, timeout=None, phrase_time_limit=None):
+        if _estado_sr["fallo"] == "espera": raise _Espera()
+        return "AUDIO"
+    def recognize_google(self, audio, language=None):
+        if _estado_sr["fallo"] == "no_entendi": raise _NoEntendi()
+        if _estado_sr["fallo"] == "red": raise _Red("sin internet")
+        return " Sí llueve entonces me mojo "
+
+
+_sr.WaitTimeoutError, _sr.UnknownValueError, _sr.RequestError = _Espera, _NoEntendi, _Red
+_sr.Recognizer, _sr.Microphone = _Reconocedor, _Fuente
+sys.modules["speech_recognition"] = _sr
+_hay_original = voz._hay
+voz._hay = lambda modulo: True
+try:
+    _estado_sr["fallo"] = None
+    chequear("el dictado devuelve el texto reconocido", voz.escuchar() == "Sí llueve entonces me mojo")
+    for fallo, esperado in [("espera", "No escuché nada"), ("no_entendi", "No entendí"), ("red", "internet")]:
+        _estado_sr["fallo"] = fallo
+        try:
+            voz.escuchar()
+            mensaje = ""
+        except voz.ErrorVoz as e:
+            mensaje = str(e)
+        chequear(f"fallo «{fallo}» del micrófono/servicio -> mensaje claro para el usuario", esperado in mensaje, mensaje)
+finally:
+    voz._hay = _hay_original
+    sys.modules.pop("speech_recognition", None)
+
+voz._hay = lambda modulo: False
+try:
+    ok_stt, msg_stt = voz.estado_reconocimiento()
+    ok_tts, msg_tts = voz.estado_voz()
+finally:
+    voz._hay = _hay_original
+chequear("sin las librerías, el programa dice qué instalar (pip install ...) en vez de fallar",
+         not ok_stt and "pip install" in msg_stt and not ok_tts and "pip install" in msg_tts)
+
+# hablar(): se lanza un proceso con pyttsx3 (falso) y elige la voz en español
+_d = tempfile.mkdtemp()
+_registro = os.path.join(_d, "registro.json")
+with open(os.path.join(_d, "pyttsx3.py"), "w", encoding="utf-8") as _f:
+    _f.write(f"""
+import json
+class V:
+    def __init__(s, id, name): s.id, s.name, s.languages = id, name, []
+class Motor:
+    def __init__(s): s.p, s.dicho = {{}}, None
+    def getProperty(s, n): return [V("TTS_MS_EN-US_ZIRA", "Microsoft Zira - English"), V("TTS_MS_ES-MX_SABINA", "Microsoft Sabina - Spanish (Mexico)")]
+    def setProperty(s, k, v): s.p[k] = v
+    def say(s, t): s.dicho = t
+    def runAndWait(s): json.dump({{"dicho": s.dicho, "voz": s.p.get("voice")}}, open({_registro!r}, "w"))
+def init(): return Motor()
+""")
+_ruta_antes, _pp_antes = list(sys.path), os.environ.get("PYTHONPATH")
+sys.path.insert(0, _d)
+os.environ["PYTHONPATH"] = _d
+try:
+    ok_habla, _ = voz.hablar("Sí, se puede demostrar. Se usan las reglas R1 → R2")
+    for _ in range(80):
+        if os.path.exists(_registro):
+            break
+        time.sleep(0.1)
+    salio = json.load(open(_registro, encoding="utf-8")) if os.path.exists(_registro) else {}
+finally:
+    voz.detener()
+    sys.path[:] = _ruta_antes
+    if _pp_antes is None:
+        os.environ.pop("PYTHONPATH", None)
+    else:
+        os.environ["PYTHONPATH"] = _pp_antes
+chequear("hablar() manda el texto limpio al sintetizador y elige una voz en español",
+         ok_habla and salio.get("voz") == "TTS_MS_ES-MX_SABINA" and "regla 1 entonces regla 2" in salio.get("dicho", ""), f"{salio}")
+
+# frases que el sistema dice
+b = Biblioteca()
+b.agregar("Si es lunes entonces tengo turno\n"
+          "Si tengo turno y no estoy enfermo entonces voy a trabajar\nEs lunes\nNo estoy enfermo")
+reglas_v = b.reglas_para_tableau()
+dicho_si = voz.decir_atras(reglas_v, ("s", True), b.atomos, "¿voy a trabajar?")
+chequear("responde en voz «Sí, se puede demostrar que voy a trabajar» y nombra las reglas 1 y 2",
+         dicho_si.startswith("Sí, se puede demostrar que voy a trabajar") and "reglas 1 y 2" in dicho_si, dicho_si)
+dicho_no = voz.decir_atras(reglas_v, ("s", False), b.atomos, "¿no voy a trabajar?")
+chequear("responde en voz «No se puede demostrar…» y aclara que no significa que sea falso",
+         dicho_no.startswith("No se puede demostrar que no voy a trabajar") and "no significa que sea falso" in dicho_no, dicho_no)
+dicho_ad = voz.decir_adelante(reglas_v, None, b.atomos)
+chequear("hacia adelante dice cuántas reglas disparó y qué dedujo",
+         "Disparé 2 reglas" in dicho_ad and "voy a trabajar" in dicho_ad, dicho_ad)
+b2 = Biblioteca()
+r_guardada = b2.agregar("Si llueve entonces me mojo")
+chequear("al dictar una regla dice «Guardé…» con el número de variables nuevas",
+         voz.decir_regla_guardada("si llueve entonces me mojo", r_guardada, Tableau(b2.reglas_para_tableau())).startswith("Guardé: si llueve entonces me mojo. 2 variables nuevas"))
+r_mala = Biblioteca().agregar("Si llueve")
+chequear("al dictar una frase inválida dice que no la pudo guardar",
+         voz.decir_error("si llueve", r_mala.errores[0].error).startswith("No pude guardar la frase si llueve"))
 
 try:
     os.remove(RUTA_TEMPORAL)
