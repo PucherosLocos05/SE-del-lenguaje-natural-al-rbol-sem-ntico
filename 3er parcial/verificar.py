@@ -469,6 +469,10 @@ reglas_v = b.reglas_para_tableau()
 dicho_si = voz.decir_atras(reglas_v, ("s", True), b.atomos, "¿voy a trabajar?")
 chequear("responde en voz «Sí, se puede demostrar que voy a trabajar» y nombra las reglas 1 y 2",
          dicho_si.startswith("Sí, se puede demostrar que voy a trabajar") and "reglas 1 y 2" in dicho_si, dicho_si)
+b_uno = Biblioteca()
+b_uno.agregar("Si llueve entonces me mojo\nLlueve")
+dicho_uno = voz.decir_atras(b_uno.reglas_para_tableau(), ("q", True), b_uno.atomos, "¿me mojo?")
+chequear("con una sola regla dice «Se usa la regla 1» (singular)", "Se usa la regla 1." in dicho_uno, dicho_uno)
 dicho_no = voz.decir_atras(reglas_v, ("s", False), b.atomos, "¿no voy a trabajar?")
 chequear("responde en voz «No se puede demostrar…» y aclara que no significa que sea falso",
          dicho_no.startswith("No se puede demostrar que no voy a trabajar") and "no significa que sea falso" in dicho_no, dicho_no)
@@ -479,6 +483,11 @@ b2 = Biblioteca()
 r_guardada = b2.agregar("Si llueve entonces me mojo")
 chequear("al dictar una regla dice «Guardé…» con el número de variables nuevas",
          voz.decir_regla_guardada("si llueve entonces me mojo", r_guardada, Tableau(b2.reglas_para_tableau())).startswith("Guardé: si llueve entonces me mojo. 2 variables nuevas"))
+b3 = Biblioteca()
+b3.agregar("Si hay luz entonces la lámpara funciona\nHay luz\nLa lámpara no funciona")
+dicho_c = voz.decir_adelante(b3.reglas_para_tableau(), None, b3.atomos)
+chequear("al encontrar una contradicción dice «con regla 1» (sin repetir la palabra regla)",
+         "contradicción con regla 1." in dicho_c and "regla regla" not in dicho_c, dicho_c)
 r_mala = Biblioteca().agregar("Si llueve")
 chequear("al dictar una frase inválida dice que no la pudo guardar",
          voz.decir_error("si llueve", r_mala.errores[0].error).startswith("No pude guardar la frase si llueve"))

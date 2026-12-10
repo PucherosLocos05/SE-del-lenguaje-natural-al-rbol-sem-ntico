@@ -272,7 +272,8 @@ def decir_atras(reglas, meta, significados, pregunta):
     texto = f"Sí, se puede demostrar que {frase}. "
     if usadas:
         numeros = [re.sub(r"[^0-9]", "", e) for e in reversed(list(dict.fromkeys(usadas)))]
-        texto += "Se usan las reglas " + _lista(numeros) + ". "
+        texto += (f"Se usa la regla {numeros[0]}. " if len(numeros) == 1
+                  else "Se usan las reglas " + _lista(numeros) + ". ")
     else:
         texto += "Es un hecho conocido. "
     if hechos:
@@ -289,7 +290,7 @@ def decir_adelante(reglas, meta, significados):
         return "No tengo hechos, así que no puedo deducir nada. Agrega hechos primero."
     res = ce.encadenar_adelante(base, meta)
     if res.conflicto:
-        return limpiar_para_voz(f"Encontré una contradicción con la regla {res.pasos[-1]['regla'].etiqueta}. "
+        return limpiar_para_voz(f"Encontré una contradicción con {res.pasos[-1]['regla'].etiqueta}. "
                                 "La base es inconsistente.")
     nuevos = [l for l in res.valores if res.origen[l] != "dato"]
     n = len(res.pasos)
